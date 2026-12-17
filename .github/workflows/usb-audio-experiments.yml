@@ -94,16 +94,7 @@ jobs:
           BLOCK_ORDER: ${{ matrix.block_order || 'upstream' }}
         run: |
           if [ "$BLOCK_ORDER" = "midi-before-as" ]; then
-            python3 - <<'PY'
-            from pathlib import Path
-            path = Path("firmware/src/usb.c")
-            source = path.read_text()
-            old = "#define D_AUDIO(a) D_AC(a) D_MIDI((a) + 1) D_AS((a) + 2)   /* audio + MIDI from interface a */"
-            new = "#define D_AUDIO(a) D_AC(a) D_AS((a) + 2) D_MIDI((a) + 1)   /* experimental descriptor block order */"
-            if source.count(old) != 1:
-                raise SystemExit("expected upstream D_AUDIO definition exactly once")
-            path.write_text(source.replace(old, new))
-            PY
+            python3 -c 'from pathlib import Path; p=Path("firmware/src/usb.c"); s=p.read_text(); old="#define D_AUDIO(a) D_AC(a) D_MIDI((a) + 1) D_AS((a) + 2)   /* audio + MIDI from interface a */"; new="#define D_AUDIO(a) D_AC(a) D_AS((a) + 2) D_MIDI((a) + 1)   /* experimental descriptor block order */"; assert s.count(old)==1, "expected upstream D_AUDIO definition exactly once"; p.write_text(s.replace(old,new))'
           fi
           python3 tools/build.py
           test -s build/felucca.fwsc
