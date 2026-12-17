@@ -1,0 +1,121 @@
+name: USB audio descriptor experiments
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/usb-audio-experiments.yml
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Upstream v2.0 defaults; establish the control package.
+          - name: baseline-as-first-layout-0
+            as_first: 1
+            layout: 0
+            cdc: 1
+          # Test the suspected collection-order regression in isolation.
+          - name: midi-first-layout-0
+            as_first: 0
+            layout: 0
+            cdc: 1
+          # Compare the four documented device-class / CDC interface layouts.
+          - name: as-first-layout-1
+            as_first: 1
+            layout: 1
+            cdc: 1
+          - name: as-first-layout-2
+            as_first: 1
+            layout: 2
+            cdc: 1
+          - name: as-first-layout-3
+            as_first: 1
+            layout: 3
+            cdc: 1
+          # Reproduce the reported non-CDC interface set and compare AS collection order.
+          - name: non-cdc-as-first
+            as_first: 1
+            layout: 0
+            cdc: 0
+          - name: non-cdc-midi-first
+            as_first: 0
+            layout: 0
+            cdc: 0
+          # Test the proposed textual descriptor block reorder independently.
+          - name: non-cdc-as-first-midi-block-before-as
+            as_first: 1
+            layout: 0
+            cdc: 0
+            block_order: midi-before-as
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake git make python3 python3-pip \
+            python3-pil python3-fonttools curl xz-utils
+
+      - name: Check out upstream v2.0
+        run: |
+          git clone --depth 1 --branch v2.0 \
+            https://github.com/OllieNicklinUK/switchblade.git upstream
+          git -C upstream rev-parse HEAD | tee upstream-revision.txt
+
+      - name: Install JieLi toolchain
+        working-directory: upstream
+        run: sh tools/get_toolchain.sh "$RUNNER_TEMP/jieli"
+
+      - name: Check out JieLi SDK
+        run: |
+          git clone --depth 1 --branch AC79NN_SDK_V1.2.1_2023-12-13 \
+            https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK.git "$RUNNER_TEMP/ac79-sdk"
+
+      - name: Build firmware package
+        working-directory: upstream
+        env:
+          JIELI_TOOLCHAIN: ${{ runner.temp }}/jieli/toolchain
+          AC79_SDK: ${{ runner.temp }}/ac79-sdk
+          FELUCCA_UAC: "1"
+          FELUCCA_UAC_48K: "1"
+          FELUCCA_UAC_AS_FIRST: ${{ matrix.as_first }}
+          FELUCCA_USB_LAYOUT: ${{ matrix.layout }}
+          FELUCCA_CDC: ${{ matrix.cdc }}
+          FELUCCA_CDC_DEFAULT: "1"
+          BLOCK_ORDER: ${{ matrix.block_order || 'upstream' }}
+        run: |
+          if [ "$BLOCK_ORDER" = "midi-before-as" ]; then
+            python3 - <<'PY'
+            from pathlib import Path
+            path = Path("firmware/src/usb.c")
+            source = path.read_text()
+            old = "#define D_AUDIO(a) D_AC(a) D_MIDI((a) + 1) D_AS((a) + 2)   /* audio + MIDI from interface a */"
+            new = "#define D_AUDIO(a) D_AC(a) D_AS((a) + 2) D_MIDI((a) + 1)   /* experimental descriptor block order */"
+            if source.count(old) != 1:
+                raise SystemExit("expected upstream D_AUDIO definition exactly once")
+            path.write_text(source.replace(old, new))
+            PY
+          fi
+          python3 tools/build.py
+          test -s build/felucca.fwsc
+          mkdir -p "$GITHUB_WORKSPACE/artifacts/${{ matrix.name }}"
+          cp build/felucca.fwsc "$GITHUB_WORKSPACE/artifacts/${{ matrix.name }}/switchblade-v2.0-${{ matrix.name }}.fwsc"
+          sha256sum "$GITHUB_WORKSPACE/artifacts/${{ matrix.name }}"/*.fwsc > "$GITHUB_WORKSPACE/artifacts/${{ matrix.name }}/SHA256SUMS"
+          cp "$GITHUB_WORKSPACE/upstream-revision.txt" "$GITHUB_WORKSPACE/artifacts/${{ matrix.name }}/"
+
+      - name: Upload firmware package
+        uses: actions/upload-artifact@v4
+        with:
+          name: switchblade-v2.0-${{ matrix.name }}
+          path: artifacts/${{ matrix.name }}/*
+          if-no-files-found: error
+          retention-days: 30
