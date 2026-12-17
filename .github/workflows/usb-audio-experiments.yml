@@ -56,6 +56,12 @@ jobs:
             layout: 0
             cdc: 0
             block_order: midi-before-as
+          # Match Felucca 1.8.5's macOS layout: AS interface 1, MIDI interface 2.
+          - name: non-cdc-mac-audio-interface-first
+            as_first: 1
+            layout: 0
+            cdc: 0
+            interface_order: audio-stream-first
 
     steps:
       - name: Install build dependencies
@@ -92,7 +98,11 @@ jobs:
           FELUCCA_CDC: ${{ matrix.cdc }}
           FELUCCA_CDC_DEFAULT: "1"
           BLOCK_ORDER: ${{ matrix.block_order || 'upstream' }}
+          INTERFACE_ORDER: ${{ matrix.interface_order || 'upstream' }}
         run: |
+          if [ "$INTERFACE_ORDER" = "audio-stream-first" ]; then
+            python3 -c 'from pathlib import Path; from functools import reduce; p=Path("firmware/src/usb.c"); s=p.read_text(); pairs=[("#define AC_COLL(a) (a) + 2, (a) + 1", "#define AC_COLL(a) (a) + 1, (a) + 2"), ("#define D_AUDIO(a) D_AC(a) D_MIDI((a) + 1) D_AS((a) + 2)   /* audio + MIDI from interface a */", "#define D_AUDIO(a) D_AC(a) D_AS((a) + 1) D_MIDI((a) + 2)   /* audio stream interface 1; MIDI interface 2 */"), ("#define UAC_AS_IF (AUD_IF + 2u)", "#define UAC_AS_IF (AUD_IF + 1u)"), ("+ 0x08 * FELUCCA_UAC_AS_FIRST + ((cdc)", "+ 0x08 * FELUCCA_UAC_AS_FIRST + 0x02 + ((cdc)")]; assert all(s.count(a)==1 for a,b in pairs), "expected each upstream audio-interface definition once"; p.write_text(reduce(lambda text,pair: text.replace(*pair), pairs, s))'
+          fi
           if [ "$BLOCK_ORDER" = "midi-before-as" ]; then
             python3 -c 'from pathlib import Path; p=Path("firmware/src/usb.c"); s=p.read_text(); old="#define D_AUDIO(a) D_AC(a) D_MIDI((a) + 1) D_AS((a) + 2)   /* audio + MIDI from interface a */"; new="#define D_AUDIO(a) D_AC(a) D_AS((a) + 2) D_MIDI((a) + 1)   /* experimental descriptor block order */"; assert s.count(old)==1, "expected upstream D_AUDIO definition exactly once"; p.write_text(s.replace(old,new))'
           fi
